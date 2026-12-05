@@ -1,0 +1,405 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<title>茶トラ猫 モーションビューア</title>
+<style>
+  * { margin:0; padding:0; box-sizing:border-box; }
+  html, body { height:100%; }
+  body {
+    font-family: "Hiragino Maru Gothic ProN", "Hiragino Sans", sans-serif;
+    background: linear-gradient(180deg, #eef0f7 0%, #dde3f0 70%, #ccd5e8 100%);
+    color:#2c3550;
+    display:flex; flex-direction:column;
+    overflow:hidden;
+  }
+  header { padding: 14px 16px 4px; text-align:center; }
+  header h1 { font-size: 21px; letter-spacing: .04em; color:#31406e; }
+  header p { font-size: 13px; color:#7180a5; margin-top:2px; }
+  #stage { flex:1; position:relative; min-height:0; }
+  #stage canvas { display:block; }
+  #loading {
+    position:absolute; inset:0; display:flex; flex-direction:column;
+    align-items:center; justify-content:center; gap:10px;
+    font-size:15px; color:#31406e; pointer-events:none; z-index:5;
+  }
+  #bar { width:min(70vw, 280px); height:10px; border-radius:6px; background:#ffffffa8; overflow:hidden; }
+  #barfill { height:100%; width:0%; background:#b08d3c; border-radius:6px; transition:width .2s; }
+  .anims {
+    padding: 10px 12px 2px;
+    display:flex; gap:8px; justify-content:center; flex-wrap:wrap;
+  }
+  .anims button {
+    font-family:inherit; font-size:15px; font-weight:700;
+    padding: 10px 15px; border-radius:999px; border:2px solid #31406e;
+    background:#fff; color:#31406e; cursor:pointer;
+    box-shadow: 0 2px 6px rgba(44,53,80,.16);
+  }
+  .anims button.on { background:#31406e; color:#fff; }
+  .hint { text-align:center; font-size:12px; color:#8b96b5; padding:8px 10px calc(10px + env(safe-area-inset-bottom)); }
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+  }
+}
+</script>
+</head>
+<body>
+<header>
+  <h1>茶トラ猫 モーションビューア</h1>
+  <p>下のボタンで動きを切り替えられます</p>
+</header>
+
+<div id="stage">
+  <div id="loading">
+    <div>読み込み中…</div>
+    <div id="bar"><div id="barfill"></div></div>
+    <div id="pct">0%</div>
+  </div>
+</div>
+
+<div class="anims" id="anims"></div>
+<div class="hint">ドラッグ＝回す ／ ホイール・ピンチ＝拡大・縮小 ／ 右ドラッグ・2本指ドラッグ＝移動</div>
+
+<script type="module">
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+
+const ANIMS = [
+  { name: 'Idle',           label: '待機' },
+  { name: 'Walk',           label: '歩く' },
+  { name: 'Run',            label: '走る' },
+  { name: 'Jump',           label: 'ジャンプ' },
+  { name: 'Sit',            label: '座る' },
+  { name: 'Sleep_Normally', label: '寝る' },
+  { name: 'Curious',        label: 'きになる' },
+];
+const SLEEP_ANIM = 'Sleep_Normally';
+const SIT_ANIM = 'Sit';
+const CLOSED_TEX_URL = 'texture_closed.png';
+// 座る/寝るは試作モデルへの切替（編集前の状態）。
+const TRIALS = {
+  sit:   { url: 'cat2_sit.glb?v=20261206-1',   clip: 'dog_beifumo' },
+  sleep: { url: 'cat2_sleep.glb?v=20261206-1', clip: 'cat_shuijiao' },
+};
+
+const stage = document.getElementById('stage');
+const loadingEl = document.getElementById('loading');
+const barfill = document.getElementById('barfill');
+const pct = document.getElementById('pct');
+
+const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.0;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+stage.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+
+const camera = new THREE.PerspectiveCamera(35, 1, 0.1, 100);
+camera.position.set(0.42, 0.30, 0.92);
+
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.target.set(0, 0.15, 0);
+controls.enableDamping = true;
+controls.dampingFactor = 0.08;
+controls.minDistance = 0.3;
+controls.maxDistance = 3.5;
+controls.maxPolarAngle = Math.PI * 0.55;
+controls.update();
+
+const pmrem = new THREE.PMREMGenerator(renderer);
+scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+
+const hemi = new THREE.HemisphereLight(0xf4f6ff, 0xc3cbdd, 0.3);
+scene.add(hemi);
+const sun = new THREE.DirectionalLight(0xffffff, 1.9);
+sun.position.set(1.2, 2.2, 1.4);
+sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048);
+sun.shadow.camera.left = -0.8; sun.shadow.camera.right = 0.8;
+sun.shadow.camera.top = 1.2; sun.shadow.camera.bottom = -0.8;
+sun.shadow.camera.far = 10;
+sun.shadow.bias = -0.0005;
+sun.shadow.radius = 4;
+scene.add(sun);
+
+// Soft front-low fill: the RoomEnvironment's lower hemisphere is dim, so
+// downward-facing fur (chest/belly) received almost no directional light and
+// shaded as a flat dark sheet. This gentle raking fill lets the fur texture
+// and normal-map grain read without brightening the cat overall.
+const fill = new THREE.DirectionalLight(0xffffff, 0.7);
+fill.position.set(0, -0.55, 1.05);
+fill.castShadow = false;
+scene.add(fill);
+fill.target.position.set(0, 0.12, 0);
+scene.add(fill.target);
+
+// Soft ground disc + shadow catcher + faint grid
+const disc = new THREE.Mesh(
+  new THREE.CircleGeometry(1.2, 48),
+  new THREE.MeshStandardMaterial({ color: 0xe3e8f4, roughness: 1, metalness: 0 })
+);
+disc.rotation.x = -Math.PI / 2;
+disc.position.y = -0.001;
+scene.add(disc);
+const shadowCatcher = new THREE.Mesh(
+  new THREE.CircleGeometry(1.2, 48),
+  new THREE.ShadowMaterial({ opacity: 0.18 })
+);
+shadowCatcher.rotation.x = -Math.PI / 2;
+shadowCatcher.receiveShadow = true;
+scene.add(shadowCatcher);
+const grid = new THREE.GridHelper(2.4, 12, 0x9aa7c4, 0xc9d2e4);
+grid.material.transparent = true;
+grid.material.opacity = 0.35;
+grid.position.y = 0.001;
+scene.add(grid);
+
+function resize() {
+  const w = stage.clientWidth, h = stage.clientHeight;
+  if (!w || !h) return;
+  renderer.setSize(w, h);
+  camera.aspect = w / h;
+  camera.updateProjectionMatrix();
+}
+window.addEventListener('resize', resize);
+new ResizeObserver(resize).observe(stage);
+resize();
+
+// ---- Buttons ----
+const btnWrap = document.getElementById('anims');
+const buttons = {};
+for (const a of ANIMS) {
+  const b = document.createElement('button');
+  b.textContent = a.label;
+  b.dataset.anim = a.name;
+  b.addEventListener('click', () => selectAnim(a.name));
+  btnWrap.appendChild(b);
+  buttons[a.name] = b;
+}
+
+// ---- Model / animation / texture swap ----
+let mixer = null;
+let mainModel = null;
+const actions = {};
+let currentAction = null;
+let currentAnim = null;
+// Trial (sit/sleep) models, preloaded in the background after the main
+// model loads and then cached, so pressing 座る/寝る never shows loading.
+let sitModel = null, sleepModel = null;
+let sitMixer = null, sleepMixer = null;
+let sitAction = null, sleepAction = null;
+let showingSitTrial = false, showingSleepTrial = false;
+const trialLoading = { sit: null, sleep: null };
+let bakedMaterial = null;
+let originalMap = null;
+let closedTex = null;
+let closedTexReady = false;
+const mappedMaterials = [];
+
+// Preload the closed-eyes texture so the swap is instant.
+new THREE.TextureLoader().load(CLOSED_TEX_URL, (tex) => {
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.flipY = false; // match glTF UV convention of the embedded texture
+  tex.anisotropy = renderer.capabilities.getMaxAnisotropy();
+  closedTex = tex;
+  closedTexReady = true;
+  if (currentAnim === SLEEP_ANIM) applyTextureFor(currentAnim);
+});
+
+function applyTextureFor(animName) {
+  if (!mappedMaterials.length || !originalMap) return;
+  const target = (animName === SLEEP_ANIM && closedTexReady) ? closedTex : originalMap;
+  for (const m of mappedMaterials) {
+    if (m.map !== target) {
+      m.map = target;
+      m.needsUpdate = true;
+    }
+  }
+}
+
+function showTrial(kind) {
+  showingSitTrial = kind === 'sit';
+  showingSleepTrial = kind === 'sleep';
+  if (mainModel) mainModel.visible = false;
+  if (sitModel) sitModel.visible = showingSitTrial;
+  if (sleepModel) sleepModel.visible = showingSleepTrial;
+  const action = kind === 'sit' ? sitAction : sleepAction;
+  const other = kind === 'sit' ? sleepAction : sitAction;
+  if (other) other.stop();
+  if (action) action.reset().play();
+}
+
+function hideTrials() {
+  showingSitTrial = false;
+  showingSleepTrial = false;
+  if (sitModel) sitModel.visible = false;
+  if (sleepModel) sleepModel.visible = false;
+  if (sitAction) sitAction.stop();
+  if (sleepAction) sleepAction.stop();
+  if (mainModel) mainModel.visible = true;
+}
+
+function loadTrial(kind) {
+  if (trialLoading[kind]) return trialLoading[kind];
+  const spec = TRIALS[kind];
+  // No loading overlay for trial models: the current pose stays on screen
+  // until the swap is ready (usually already preloaded).
+  trialLoading[kind] = new Promise((resolve, reject) => {
+    new GLTFLoader().load(spec.url, (gltf) => {
+      const model = gltf.scene;
+      model.traverse((o) => {
+        if (o.isMesh) {
+          o.castShadow = true;
+          o.frustumCulled = false;
+          const mats = Array.isArray(o.material) ? o.material : [o.material];
+          for (const m of mats) m.envMapIntensity = 0.4;
+        }
+      });
+      model.visible = false;
+      scene.add(model);
+      const trialMixer = new THREE.AnimationMixer(model);
+      const clip = gltf.animations.find((c) => c.name === spec.clip) || gltf.animations[0];
+      const action = trialMixer.clipAction(clip);
+      action.setLoop(THREE.LoopRepeat);
+      if (kind === 'sit') { sitModel = model; sitMixer = trialMixer; sitAction = action; }
+      else { sleepModel = model; sleepMixer = trialMixer; sleepAction = action; }
+      resolve();
+    }, undefined, (err) => {
+      trialLoading[kind] = null;
+      console.error(err);
+      reject(err);
+    });
+  });
+  return trialLoading[kind];
+}
+
+let trialPreload = null;
+function preloadTrials() {
+  if (!trialPreload) {
+    trialPreload = Promise.allSettled([loadTrial('sit'), loadTrial('sleep')]);
+  }
+  return trialPreload;
+}
+
+function selectAnim(name) {
+  for (const a of ANIMS) buttons[a.name].classList.toggle('on', a.name === name);
+  currentAnim = name;
+  applyTextureFor(name);
+  if (name === SIT_ANIM || name === SLEEP_ANIM) {
+    const kind = name === SIT_ANIM ? 'sit' : 'sleep';
+    const ready = kind === 'sit' ? sitModel : sleepModel;
+    if (ready) {
+      showTrial(kind);
+    } else {
+      loadTrial(kind).then(() => {
+        // Only swap in if the user is still on this button.
+        if (currentAnim === name) showTrial(kind);
+      }).catch(() => {});
+    }
+    return;
+  }
+  hideTrials();
+  const action = actions[name];
+  if (!action) return;
+  if (currentAction && currentAction !== action) {
+    action.reset().fadeIn(0.35).play();
+    currentAction.fadeOut(0.35);
+  } else if (!currentAction) {
+    action.reset().play();
+  }
+  currentAction = action;
+}
+
+const manager = new THREE.LoadingManager();
+manager.onProgress = (url, loaded, total) => {
+  const p = total ? Math.round(loaded / total * 100) : 0;
+  barfill.style.width = p + '%';
+  pct.textContent = p + '%';
+};
+
+const loader = new GLTFLoader(manager);
+loader.load('cat2.glb?v=20261206-1', (gltf) => {
+  const model = gltf.scene;
+  mainModel = model;
+  model.traverse((o) => {
+    if (o.isMesh) {
+      o.castShadow = true;
+      o.frustumCulled = false;
+      const mats = Array.isArray(o.material) ? o.material : [o.material];
+      for (const m of mats) {
+        m.envMapIntensity = 0.4;
+        if (m.map && !mappedMaterials.includes(m)) {
+          mappedMaterials.push(m);
+          if (!bakedMaterial) bakedMaterial = m;
+          if (!originalMap) originalMap = m.map;
+        }
+      }
+    }
+  });
+  scene.add(model);
+
+  mixer = new THREE.AnimationMixer(model);
+  for (const clip of gltf.animations) {
+    const action = mixer.clipAction(clip);
+    action.setLoop(THREE.LoopRepeat);
+    actions[clip.name] = action;
+  }
+
+  loadingEl.style.display = 'none';
+  selectAnim('Idle');
+  // Eagerly preload sit/sleep trial models in the background (no UI), so
+  // pressing 座る/寝る switches instantly with no loading display.
+  preloadTrials();
+
+  // Hooks for automated verification.
+  window.__viewer = {
+    scene, camera, renderer, mixer, actions, controls,
+    get material() { return bakedMaterial; },
+    get originalMap() { return originalMap; },
+    get closedTex() { return closedTex; },
+    get currentAnim() { return currentAnim; },
+    get mainModel() { return mainModel; },
+    get sitModel() { return sitModel; },
+    get sleepModel() { return sleepModel; },
+    get sitMixer() { return sitMixer; },
+    get sleepMixer() { return sleepMixer; },
+    get sitAction() { return sitAction; },
+    get sleepAction() { return sleepAction; },
+    get showingSitTrial() { return showingSitTrial; },
+    get showingSleepTrial() { return showingSleepTrial; },
+    get trialPreload() { return trialPreload; },
+    preloadTrials,
+    selectAnim,
+  };
+}, undefined, (err) => {
+  pct.textContent = '読み込みに失敗しました。通信環境の良い場所で開き直してください';
+  console.error(err);
+});
+
+const clock = new THREE.Clock();
+renderer.setAnimationLoop(() => {
+  let remaining = Math.min(clock.getDelta(), 0.5);
+  while (remaining > 0) {
+    const step = Math.min(remaining, 0.05);
+    if (mixer) mixer.update(step);
+    if (sitMixer) sitMixer.update(step);
+    if (sleepMixer) sleepMixer.update(step);
+    remaining -= step;
+  }
+  controls.update();
+  renderer.render(scene, camera);
+});
+</script>
+</body>
+</html>
